@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UIKit
 import UniformTypeIdentifiers
 import FadenCore
 
@@ -10,6 +12,10 @@ struct LibraryView: View {
     @State private var gender = CharacterGenderFilter.all
     @State private var kind = CharacterKindFilter.all
     @State private var favoritesOnly = false
+    @AppStorage("catalogueSFWOnly") private var sfwOnly = false
+    @AppStorage("catalogueOriginalGerman") private var originalGerman = false
+    @State private var newScene: SceneTemplate?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var online: [CharacterCard] = []
     @State private var page = 1
     @State private var hasMore = false
@@ -19,7 +25,6 @@ struct LibraryView: View {
     @State private var cataloguePositions: [CatalogueSource: CataloguePosition]?
     @State private var catalogueNotices: [CatalogueNotice] = []
     @State private var loadID = UUID()
-    @State private var previewTranslationTask: Task<Void, Never>?
     @State private var preparationSheet = false
     @State private var languageSetup = false
     @AppStorage("catalogueSource") private var catalogueSourceRaw = CatalogueSource.all.rawValue
@@ -32,21 +37,66 @@ struct LibraryView: View {
     @Namespace private var genreSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var catalogueSource: CatalogueSource { (CatalogueSource(rawValue: catalogueSourceRaw) ?? .all).discoverySelection }
+    private var localMatches: [CharacterCard] {
+        store.libraryCharacters.filter { passesFilters($0) && genre.matches($0) && $0.matchesDiscoveryQuery(query) }
+    }
     private var filtered: [CharacterCard] {
-        let cards = source == 0 ? store.libraryCharacters : online
-        return cards.filter { card in
-            (source == 1 || genre.matches(card)) && gender.matches(card) && kind.matches(card) && (!favoritesOnly || store.archive.favoriteIDs.contains(card.id)) && (source == 1 || query.isEmpty ||
-            OmegaverseSearch.normalized(card.name + " " + card.tagline + " " + card.creator + " " + card.tags.joined(separator: " ")).localizedCaseInsensitiveContains(OmegaverseSearch.normalized(query)))
-        }
+        if source == 0 { return localMatches }
+        let remote = online.filter(passesFilters)
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return remote }
+        let local = localMatches
+        let ids = Set(local.map(\.id))
+        return local + remote.filter { !ids.contains($0.id) }
     }
-    private var featured: CharacterCard? {
-        source == 0 && query.isEmpty && genre == .all && gender == .all && kind == .all && !favoritesOnly ? filtered.first : nil
+    private func passesFilters(_ card: CharacterCard) -> Bool {
+        gender.matches(card) && kind.matches(card)
+            && (!favoritesOnly || store.archive.favoriteIDs.contains(card.id))
+            && (!sfwOnly || card.isLabeledSFW)
+            && (includeAdult || !card.isAdult)
+            && (!originalGerman || card.originalLanguageCode == "de"
+                || (card.originalLanguageCode == nil && card.creator == "Du" && CatalogueSource.source(for: card.id) == nil
+                    && GermanLanguage.code(card.description.isEmpty ? card.tagline : card.description) == "de"))
     }
-    private var rows: [CharacterCard] { filtered.filter { $0.id != featured?.id } }
-    private var activeFilterCount: Int { (gender == .all ? 0 : 1) + (kind == .all ? 0 : 1) + (favoritesOnly ? 1 : 0) }
+    private var requestKey: String {
+        "\(source):\(query):\(includeAdult):\(genre.rawValue):\(gender.rawValue):\(catalogueSourceRaw):\(sfwOnly):\(originalGerman)"
+    }
+    private var activeFilterCount: Int {
+        [gender != .all, kind != .all, favoritesOnly, sfwOnly, originalGerman].filter { $0 }.count
+    }
     private var filterSummary: String {
         [gender == .all ? nil : gender.title, genre == .all ? nil : genre.title,
-         kind == .all ? nil : kind.title, favoritesOnly ? "Favoriten" : nil].compactMap { $0 }.joined(separator: " · ")
+         kind == .all ? nil : kind.title, favoritesOnly ? "Favoriten" : nil,
+         sfwOnly ? "SFW" : nil, originalGerman ? "Deutsch im Original" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+    private var grid: some View {
+        let cards = filtered
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 1 : 2)
+        return LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(cards) { card in
+                cardButton(card) {
+                    CharacterDiscoveryTile(card: card, favorite: store.archive.favoriteIDs.contains(card.id))
+                }.accessibilityIdentifier("character-row-" + card.id)
+                .overlay(alignment: .topLeading) {
+                    Button {
+                        if let story = store.archive.stories.filter({ $0.characterID == card.id && !$0.isMultiCard })
+                            .max(by: { $0.updatedAt < $1.updatedAt }) {
+                            store.presentedStory = StoryRoute(id: story.id)
+                        } else { store.start(card, openImmediately: true) }
+                    } label: {
+                        Image(systemName: "bubble.left.fill").font(.subheadline)
+                            .frame(width: 44, height: 44).foregroundStyle(.white)
+                            .background(.black.opacity(0.60), in: Circle())
+                    }.buttonStyle(.plain).padding(4).accessibilityLabel("Direkt chatten mit " + card.name)
+                        .accessibilityIdentifier("quick-chat-" + card.id)
+                }
+                .task(id: "\(store.translator.previewRevision):\(String(card.displayTagline.prefix(800)))") {
+                    store.translator.preparePreview(card)
+                }
+            }
+        }.accessibilityIdentifier("character-description-list")
+    }
+    private func resetFilters() {
+        kind = .all; favoritesOnly = false; genre = .all; gender = .all; sfwOnly = false; originalGerman = false
     }
     var body: some View {
         NavigationStack {
@@ -86,7 +136,7 @@ struct LibraryView: View {
                                 Text("\(filtered.count) passende geladene Karten").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Zurücksetzen") { genre = .all; gender = .all; kind = .all; favoritesOnly = false }.font(.caption)
+                            Button("Zurücksetzen", action: resetFilters).font(.caption)
                         }
                     }
                     if source == 1 { catalogueSummary }
@@ -105,18 +155,15 @@ struct LibraryView: View {
                             Button("Erneut laden") { Task { await load(reset: true) } }
                         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Palette.surface, in: RoundedRectangle(cornerRadius: 18))
                     }
-                    if let featured {
-                        cardButton(featured) { FeaturedCharacter(card: featured) }
-                    }
-                    LazyVStack(spacing: 12) {
-                        ForEach(rows) { card in
-                            cardButton(card) { CharacterDiscoveryRow(card: card, favorite: store.archive.favoriteIDs.contains(card.id)) }
-                                .accessibilityIdentifier("character-row-" + card.id)
-                        }
-                    }.accessibilityIdentifier("character-description-list")
+                    grid
                     if loading { ProgressView("Charaktere werden geladen").frame(maxWidth: .infinity).padding() }
                     if source == 1, hasMore, !loading {
-                        Button("Weitere Charaktere laden") { Task { await load(reset: false) } }.buttonStyle(.bordered).frame(maxWidth: .infinity)
+                        Button("Weitere Charaktere laden") { Task { await load(reset: false) } }
+                            .buttonStyle(.bordered).frame(maxWidth: .infinity)
+                            .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                guard visible, !filtered.isEmpty else { return }
+                                Task { await load(reset: false) }
+                            }
                     }
                     if filtered.isEmpty && !loading && catalogueError == nil && !(source == 0 && store.libraryCharacters.isEmpty) {
                         ContentUnavailableView("Keine Charaktere gefunden", systemImage: "magnifyingglass", description: Text("Versuche einen anderen Suchbegriff oder importiere eine Karte."))
@@ -131,12 +178,11 @@ struct LibraryView: View {
             }
             .background(Palette.background).navigationTitle("Kai").navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Charaktere suchen")
-            .task(id: "\(source):\(query):\(includeAdult):\(genre.rawValue):\(gender.rawValue):\(catalogueSourceRaw)") {
+            .task(id: requestKey) {
                 guard source == 1 else { return }
                 do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await load(reset: true) } catch {}
             }
             .refreshable { if source == 1 { await load(reset: true) } else { await store.preloadCatalogue(force: true) } }
-            .onDisappear { previewTranslationTask?.cancel() }
             .onAppear { if CatalogueSource(rawValue: catalogueSourceRaw) == .janny { catalogueSourceRaw = CatalogueSource.all.rawValue } }
             .toolbar {
                 ToolbarItem(placement: .principal) { KaiBrand() }
@@ -144,6 +190,7 @@ struct LibraryView: View {
                     Menu {
                         Button("Karte importieren", systemImage: "square.and.arrow.down") { importing = true }
                         Button("Charakter erstellen", systemImage: "plus") { creating = true }
+                        Button("Szenario / Vorgeschichte erstellen", systemImage: "book.closed") { newScene = SceneTemplate(name: "", description: "") }
                         Button("Gruppenchat beginnen", systemImage: "person.2") { groupCreating = true }
                     } label: { Image(systemName: "plus").frame(width: 44, height: 44) }.accessibilityLabel("Charakter hinzufügen")
                 }
@@ -155,7 +202,10 @@ struct LibraryView: View {
             .sheet(isPresented: $preparationSheet) { CataloguePreparationView().environment(store) }
             .sheet(isPresented: $languageSetup) { TranslationSetupView().environment(store) }
             .sheet(item: $selected) { card in CharacterDetail(card: card).environment(store) }
-            .sheet(isPresented: $creating) { CharacterEditor().environment(store) }
+            .sheet(isPresented: $creating) {
+                CharacterEditor { _ in source = 0; query = ""; resetFilters() }.environment(store)
+            }
+            .sheet(item: $newScene) { SceneEditor(original: $0).environment(store) }
             .sheet(isPresented: $groupCreating) {
                 NavigationStack {
                     ChatSetupView(initial: [], groupMode: true) { config in
@@ -170,7 +220,7 @@ struct LibraryView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Entdecken").font(.system(.title, weight: .bold))
-                Text(source == 0 ? "\(store.libraryCharacters.count) Charaktere in deiner Bibliothek" : catalogueSource == .all ? "Cardex · Chub" : "Charaktere aus \(catalogueSource.title)")
+                Text(source == 0 ? "\(store.libraryCharacters.count) Charaktere in deiner Bibliothek" : catalogueSource == .all ? "Cardex · Chub · PlotLight" : "Charaktere aus \(catalogueSource.title)")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -222,7 +272,17 @@ struct LibraryView: View {
     }
     private var catalogueSummary: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Auch Inhalte für Erwachsene anzeigen", isOn: $includeAdult).font(.subheadline)
+            HStack(spacing: 8) {
+                Button { sfwOnly.toggle() } label: { Label("SFW", systemImage: sfwOnly ? "checkmark.shield" : "shield") }
+                    .buttonStyle(.bordered).tint(sfwOnly ? Palette.accent : .secondary)
+                    .accessibilityAddTraits(sfwOnly ? .isSelected : [])
+                Button { originalGerman.toggle() } label: { Label("Deutsch im Original", systemImage: originalGerman ? "checkmark" : "character.book.closed") }
+                    .buttonStyle(.bordered).tint(originalGerman ? Palette.accent : .secondary)
+                    .accessibilityAddTraits(originalGerman ? .isSelected : [])
+            }
+            if !store.translator.missingLanguages.isEmpty {
+                Button("Deutsch einrichten", systemImage: "character.bubble") { languageSetup = true }.font(.subheadline)
+            }
             if genre == .omegaverse, !includeAdult {
                 Text("Viele Omegaverse-Karten sind als Inhalte für Erwachsene markiert und derzeit ausgeblendet.").font(.caption).foregroundStyle(.secondary)
             }
@@ -241,10 +301,13 @@ struct LibraryView: View {
                         ForEach(CharacterKindFilter.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     Toggle("Nur Favoriten", isOn: $favoritesOnly)
+                    Toggle("Nur als SFW markiert", isOn: $sfwOnly)
+                    Toggle("Deutsch im Original", isOn: $originalGerman)
+                    Toggle("Auch Inhalte für Erwachsene anzeigen", isOn: $includeAdult)
                 }
                 Section {
                     Text("Geschlecht, Genre und Suche lassen sich in der Übersicht kombinieren. Karten ohne klare Geschlechtsangabe stehen unter Divers+. Bei Online-Karten gelten Kartentyp und Favoriten für die bereits geladenen Treffer.").font(.subheadline).foregroundStyle(.secondary)
-                    Button("Alle Filter zurücksetzen") { kind = .all; favoritesOnly = false; genre = .all; gender = .all }
+                    Button("Alle Filter zurücksetzen", action: resetFilters)
                 }
             }.navigationTitle("Suchfilter").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { showingFilters = false } } }
@@ -252,7 +315,7 @@ struct LibraryView: View {
     }
     private func cardButton<Content: View>(_ card: CharacterCard, @ViewBuilder content: () -> Content) -> some View {
         Button { selected = card } label: { content().contentShape(Rectangle()) }.buttonStyle(.plain)
-            .accessibilityLabel("\(card.name), \(card.displayTagline)")
+            .accessibilityLabel("\(card.name), \(store.translator.previewText(for: card))")
             .contextMenu {
                 if source == 0 {
                     Button(store.archive.favoriteIDs.contains(card.id) ? "Aus Favoriten entfernen" : "Als Favorit merken", systemImage: "star") { store.toggleFavorite(card) }
@@ -262,8 +325,9 @@ struct LibraryView: View {
     private func load(reset: Bool, retryFailuresOnly: Bool = false) async {
         if loading && !reset { return }
         let requestedQuery = query; let requestedAdult = includeAdult; let requestedGenre = genre; let requestedSource = catalogueSource; let requestedGender = gender
+        let key = requestKey
+        let requestedSFW = sfwOnly; let requestedGerman = originalGerman
         let requestID = UUID(); loadID = requestID
-        previewTranslationTask?.cancel(); previewTranslationTask = nil
         loading = true; catalogueError = nil
         let previousCards = reset ? [] : online
         let previousPositions = reset ? nil : cataloguePositions
@@ -273,22 +337,19 @@ struct LibraryView: View {
         defer { if loadID == requestID { loading = false } }
         let nextPage = reset ? 1 : page + 1
         do {
-            let result = try await Catalogue.search(query: requestedQuery, page: nextPage, includeAdult: requestedAdult, genre: requestedGenre, source: requestedSource, gender: requestedGender, positions: positions, updated: { partial in
+            let result = try await Catalogue.search(query: requestedQuery, page: nextPage, includeAdult: requestedAdult, genre: requestedGenre, source: requestedSource, gender: requestedGender, positions: positions, sfwOnly: requestedSFW, originalGerman: requestedGerman, updated: { partial in
                 await MainActor.run {
-                    guard loadID == requestID, source == 1, query == requestedQuery, includeAdult == requestedAdult,
-                          genre == requestedGenre, gender == requestedGender, catalogueSource == requestedSource else { return }
+                    guard loadID == requestID, requestKey == key, source == 1 else { return }
                     let previews = cataloguePreviews(partial.cards)
                     let ids = Set(previousCards.map(\.id))
                     online = cataloguePreviews(previousCards) + previews.filter { !ids.contains($0.id) }
                     catalogueNotices = partial.notices
-                    translatePreviews(requestID: requestID)
                 }
             })
             try Task.checkCancellation()
-            guard loadID == requestID, query == requestedQuery, includeAdult == requestedAdult, genre == requestedGenre, gender == requestedGender, catalogueSource == requestedSource else { return }
+            guard loadID == requestID, requestKey == key else { return }
             let previews = cataloguePreviews(result.cards)
             let ids = Set(previousCards.map(\.id)); online = cataloguePreviews(previousCards) + previews.filter { !ids.contains($0.id) }
-            translatePreviews(requestID: requestID)
             if retryFailuresOnly {
                 var combined = previousPositions ?? [:]
                 for current in failedSources { combined[current] = result.continuations[current] }
@@ -300,83 +361,42 @@ struct LibraryView: View {
         } catch is CancellationError {} catch { if loadID == requestID { catalogueError = error.localizedDescription } }
     }
     private func cataloguePreviews(_ cards: [CharacterCard]) -> [CharacterCard] {
-        cards.map { original in
-            if let cached = store.character(original.id), cached.hasDefinition { return cached }
-            if let translated = online.first(where: { $0.id == original.id && $0.languageCode == "de" }) { return translated }
-            var card = original
-            if card.languageCode != "de" { card.languageCode = "pending" }
-            return card
-        }
-    }
-    private func translatePreviews(requestID: UUID) {
-        guard previewTranslationTask == nil else { return }
-        previewTranslationTask = Task {
-            defer { if loadID == requestID { previewTranslationTask = nil } }
-            var attempted = Set<String>()
-            // New source results join the queue while translation is running.
-            while !Task.isCancelled, loadID == requestID,
-                  let card = online.first(where: { $0.languageCode != "de" && !attempted.contains($0.id) }) {
-                attempted.insert(card.id)
-                do {
-                    let translated = try await store.translator.germanize(card)
-                    guard !Task.isCancelled, loadID == requestID else { return }
-                    if let index = online.firstIndex(where: { $0.id == card.id }) { online[index] = translated }
-                } catch is CancellationError { return } catch { }
-            }
+        cards.map { preview in
+            guard var stored = store.character(preview.id) else { return preview }
+            stored.originalLanguageCode = stored.originalLanguageCode ?? preview.originalLanguageCode
+            return stored
         }
     }
 }
 
-private struct FeaturedCharacter: View {
-    let card: CharacterCard
-    var body: some View {
-        CharacterImage(card: card).frame(height: 228).frame(maxWidth: .infinity)
-            .overlay { LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom) }
-            .overlay(alignment: .bottomLeading) {
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if card.cast.isEnsemble { Label("Gruppenkarte", systemImage: "person.2.fill").font(.caption) }
-                        Text(card.name).font(.system(.title, weight: .semibold)).lineLimit(2)
-                        if card.languageCode == "pending" { Text(card.hasDefinition ? "Originaltext · Deutsch folgt" : "Vorschau · Definition noch nicht geladen").font(.caption) }
-                        Text(card.displayTagline).font(.subheadline).lineLimit(2)
-                    }
-                    Spacer(minLength: 12)
-                    Image(systemName: "chevron.right").font(.system(size: 15, weight: .semibold))
-                        .frame(width: 36, height: 36).kaiGlass(radius: 18, interactive: true)
-                }.foregroundStyle(.white).padding(18)
-            }.clipShape(RoundedRectangle(cornerRadius: 24)).contentShape(RoundedRectangle(cornerRadius: 24))
-    }
-}
-
-private struct CharacterDiscoveryRow: View {
+private struct CharacterDiscoveryTile: View {
+    @Environment(AppStore.self) private var store
     let card: CharacterCard
     let favorite: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
-    private var summary: String {
-        let text = !card.description.isEmpty ? card.description : !card.scenario.isEmpty ? card.scenario : card.displayTagline
-        return text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            CharacterImage(card: card).frame(width: typeSize.isAccessibilitySize ? 70 : 94, height: 116)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+        Color.clear.aspectRatio(0.69, contentMode: .fit)
+            .overlay {
+                CharacterImage(card: card).background(Palette.surface).clipped()
+            }
+            .overlay {
+                LinearGradient(stops: [.init(color: .clear, location: 0.30),
+                                       .init(color: .black.opacity(0.88), location: 0.80),
+                                       .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(card.name).font(.headline).lineLimit(2)
-                    Spacer(minLength: 0)
-                    if favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(Palette.accent) }
-                    if card.cast.isEnsemble { Image(systemName: "person.2.fill").font(.caption).accessibilityLabel("Gruppenkarte") }
-                }
-                if card.languageCode == "pending" { Text(card.hasDefinition ? "Originaltext · Deutsch folgt" : "Vorschau · Definition noch nicht geladen").font(.caption2).foregroundStyle(.secondary) }
-                if let source = CatalogueSource.source(for: card.id) { Text(source.title).font(.caption2.weight(.medium)).foregroundStyle(.secondary) }
-                if !card.displayTagline.isEmpty { Text(card.displayTagline).font(.subheadline).lineLimit(2) }
-                if summary != card.displayTagline { Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 4 : 3) }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).padding(.top, 5)
-        }.foregroundStyle(.primary).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surface.opacity(0.88), in: RoundedRectangle(cornerRadius: 22))
-            .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Palette.hairline) }
+                    Text(store.translator.previewText(for: card)).font(.caption).lineLimit(3).foregroundStyle(.white.opacity(0.87))
+                    HStack(spacing: 4) {
+                        Text(card.creator).lineLimit(1)
+                        if let source = CatalogueSource.source(for: card.id) { Text("· " + source.title).lineLimit(1) }
+                    }.font(.caption2).foregroundStyle(.white.opacity(0.75))
+                }.padding(10).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .overlay(alignment: .topTrailing) {
+                if favorite { Image(systemName: "star.fill").font(.caption).padding(8).foregroundStyle(.white).background(.black.opacity(0.55), in: Circle()).padding(8) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }
 
@@ -410,6 +430,10 @@ struct CharacterDetail: View {
                         Text(card.name).font(.system(.largeTitle, design: .serif)).accessibilityIdentifier("character-detail-title")
                         Text(card.displayTagline).font(.title3).foregroundStyle(.secondary)
                         Text("Von \(card.creator)").font(.caption).foregroundStyle(.secondary)
+                        if let identity = card.roleIdentity {
+                            Label(identity.promptDescription, systemImage: "person.crop.circle")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
                         if card.cast.isEnsemble {
                             Label("Mehrere Figuren in einer gemeinsamen Karte", systemImage: "person.2.fill").font(.subheadline)
                             if !card.cast.names.isEmpty { Text(card.cast.names.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
@@ -428,7 +452,11 @@ struct CharacterDetail: View {
                         else { Button("Auf Deutsch übersetzen") { store.translator.clearFailures(); Task { await fetch() } } }
                         if let translationNotice { Text(translationNotice).font(.caption).foregroundStyle(.secondary) }
                     }
+                    if !card.creatorNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        DisclosureGroup("Hinweis des Erstellers") { CardReadableText(card.creatorNotes).padding(.top, 8) }
+                    }
                     if card.hasDefinition {
+                      Text("Beschreibung").font(.system(.title2, design: .serif))
                       CardReadableText(card.description.isEmpty ? card.personality : card.description)
                       if !card.description.isEmpty && !card.personality.isEmpty && card.personality != card.description {
                         Text("Persönlichkeit und Stimme").font(.system(.title2, design: .serif))
@@ -526,13 +554,38 @@ struct CharacterEditor: View {
     @State private var personality = ""
     @State private var scenario = ""
     @State private var greeting = ""
+    @State private var identity: RoleIdentity?
+    @State private var protectedNames = ""
+    @State private var photo: PhotosPickerItem?
+    @State private var photoData: Data?
+    @State private var loadingPhoto = false
+    @State private var removePhoto = false
+    @State private var photoError: String?
     @State private var castMode = "auto"
     @State private var castNames = ""
     init(original: CharacterCard? = nil, onSave: ((CharacterCard) -> Void)? = nil) { self.original = original; self.onSave = onSave }
     var body: some View {
         NavigationStack {
             Form {
-                Section("Charakter") { TextField("Name", text: $name); TextField("Ein Satz über den Charakter", text: $tagline) }
+                Section("Charakter") {
+                    TextField("Name", text: $name)
+                    TextField("Ein Satz über den Charakter", text: $tagline)
+                    RoleIdentityFields(identity: $identity)
+                    TextField("Eigennamen für die Übersetzung", text: $protectedNames, axis: .vertical)
+                }
+                Section("Foto") {
+                    if let photoData, let image = UIImage(data: photoData) {
+                        Image(uiImage: image).resizable().scaledToFill().frame(height: 130).clipped()
+                    } else if let original, !removePhoto {
+                        CharacterImage(card: original).frame(height: 130).clipped()
+                    }
+                    PhotosPicker(selection: $photo, matching: .images) { Label("Foto auswählen", systemImage: "photo") }
+                    if photoData != nil || (original?.localPortraitName != nil && !removePhoto) {
+                        Button("Eigenes Foto entfernen", role: .destructive) { photoData = nil; removePhoto = true; photo = nil }
+                    }
+                    if loadingPhoto { ProgressView() }
+                    if let photoError { Text(photoError).foregroundStyle(.red) }
+                }
                 Section("Persönlichkeit und Hintergrund") { TextEditor(text: $personality).frame(minHeight: 160).accessibilityLabel("Persönlichkeit und Hintergrund") }
                 Section("Ausgangsszene") { TextEditor(text: $scenario).frame(minHeight: 100) }
                 Section("Erste Nachricht") { TextEditor(text: $greeting).frame(minHeight: 100) }
@@ -555,11 +608,39 @@ struct CharacterEditor: View {
                         var card = original ?? CharacterCard(name: name)
                         card.name = name; card.tagline = tagline; card.personality = personality; card.scenario = scenario; card.firstMessage = greeting
                         card.castOverride = castMode == "auto" ? nil : CardCast(isEnsemble: castMode == "ensemble", names: castNames.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                        card.identity = identity
+                        card.protectedNames = protectedNames.split(whereSeparator: { $0 == "," || $0.isNewline })
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                        if removePhoto { card.localPortraitName = nil }
+                        if let photoData {
+                            do { card.localPortraitName = try store.savePortrait(photoData) }
+                            catch { photoError = error.localizedDescription; return }
+                        }
+                        if original == nil {
+                            card.originalLanguageCode = [card.personality, card.tagline, card.scenario, card.firstMessage]
+                                .compactMap(GermanLanguage.code).first
+                        }
                         store.addCard(card); onSave?(card); dismiss()
-                    }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || personality.isEmpty) }
+                    }.disabled(loadingPhoto || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || (personality.isEmpty && original?.description.isEmpty != false)) }
+                }
+                .task(id: photo) {
+                    guard let photo else { loadingPhoto = false; return }
+                    loadingPhoto = true; photoError = nil
+                    defer { if self.photo == photo { loadingPhoto = false } }
+                    do {
+                        guard let data = try await photo.loadTransferable(type: Data.self),
+                              data.count <= 30 * 1024 * 1024, UIImage(data: data) != nil else {
+                            throw FadenError.invalidData("Dieses Foto ist zu groß oder kann nicht geöffnet werden.")
+                        }
+                        try Task.checkCancellation()
+                        photoData = data; removePhoto = false
+                    } catch is CancellationError {} catch { photoError = error.localizedDescription }
                 }
                 .onAppear { if let original {
                     name = original.name; tagline = original.tagline; personality = original.personality; scenario = original.scenario; greeting = original.firstMessage
+                    identity = original.identity
+                    protectedNames = (original.protectedNames ?? []).joined(separator: ", ")
                     castMode = original.castOverride.map { $0.isEnsemble ? "ensemble" : "single" } ?? "auto"
                     castNames = (original.castOverride?.names ?? original.cast.names).joined(separator: ", ")
                 } }

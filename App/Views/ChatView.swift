@@ -44,7 +44,9 @@ struct ChatView: View {
     @State private var editing: Message?
     @State private var rewindMessage: Message?
     @State private var reset = false
-    @State private var replyMode = "all"
+    @State private var replyMode = "auto"
+    @State private var chatCast = false
+    @State private var showOpening = false
     @State private var followsLatest = true
     @State private var scrollEdge = ChatScrollEdge.bottom
     @State private var scrollRequest = 0
@@ -71,6 +73,22 @@ struct ChatView: View {
                                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(.black.opacity(0.30), in: RoundedRectangle(cornerRadius: 18))
                                     .padding(.top, 105)
+                                let background = story.sceneOverride.flatMap { $0.isEmpty ? nil : $0 }
+                                    ?? (card.scenario.isEmpty ? card.displayTagline : card.scenario)
+                                if !background.isEmpty {
+                                    DisclosureGroup(isExpanded: $showOpening) {
+                                        Text(CardMarkup.plain(background)).font(.subheadline)
+                                            .foregroundStyle(.white.opacity(0.9)).textSelection(.enabled).padding(.top, 8)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Label("Vorgeschichte", systemImage: "book.closed").font(.subheadline.weight(.semibold))
+                                            if !showOpening {
+                                                Text(CardMarkup.plain(background)).font(.caption).lineLimit(2)
+                                                    .foregroundStyle(.white.opacity(0.8))
+                                            }
+                                        }
+                                    }.tint(.white).padding(14).background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 16))
+                                }
                             }
                             ForEach(story.activeMessages) { message in
                                 VStack(alignment: .leading, spacing: 14) {
@@ -130,6 +148,7 @@ struct ChatView: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             Button("Charakterkarte anzeigen", systemImage: "person.crop.rectangle") { showProfile(story) }
+                            Button("Rollen und Besetzung", systemImage: "person.2") { chatCast = true }.disabled(busy)
                             Button("Erinnerungen & Schreibstil", systemImage: "bookmark") { memorySheet = true }
                             Button("Gesprächszweige", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { branchSheet = true }
                             Button("Rede & Gedanken", systemImage: "text.quote") { writingHelp = true }
@@ -156,6 +175,12 @@ struct ChatView: View {
                     if let card = store.character(id) { Button(card.name) { profileCard = card } }
                 }
             }
+        }
+        .sheet(isPresented: $chatCast) {
+            ChatCastView(storyID: storyID).environment(store).preferredColorScheme(store.archive.menuTheme.colorScheme)
+        }
+        .onAppear {
+            if let story, story.activeMessages.count <= 1 { followsLatest = false; jump(to: .top) }
         }
         .sheet(isPresented: $memorySheet) { MemoryView(storyID: storyID).environment(store).preferredColorScheme(store.archive.menuTheme.colorScheme) }
         .sheet(isPresented: $branchSheet) { BranchView(storyID: storyID).environment(store).preferredColorScheme(store.archive.menuTheme.colorScheme) }

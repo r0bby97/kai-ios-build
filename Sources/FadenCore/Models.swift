@@ -34,6 +34,10 @@ public struct CharacterCard: Codable, Identifiable, Hashable, Sendable {
     public var popularityScore: Int?
     public var castOverride: CardCast?
     public var sourceCast: CardCast?
+    public var identity: RoleIdentity?
+    public var originalLanguageCode: String?
+    public var protectedNames: [String]?
+    public var localPortraitName: String?
     public var cast: CardCast { castOverride ?? sourceCast ?? CardCastDetector.detect(self) }
     public var displayTagline: String { CardMarkup.plain(tagline) }
     public var isBundledExample: Bool { id.hasPrefix("faden.original.") }
@@ -96,6 +100,7 @@ public struct MemoryNote: Codable, Identifiable, Hashable, Sendable {
 }
 
 public struct Story: Codable, Identifiable, Sendable {
+    public static let maximumParticipants = 20
     public var id = UUID()
     public var characterID: String
     public var title: String
@@ -111,6 +116,8 @@ public struct Story: Codable, Identifiable, Sendable {
     public var initialMessageID: UUID?
     public var draftText: String?
     public var cardCasts: [String: CardCast]?
+    public var identityOverrides: [String: RoleIdentity]?
+    public var userIdentityOverride: RoleIdentity?
     public var insights: [CharacterInsight]?
     public var insightAttemptIDs: [UUID]?
     public var participantIDs: [String] { [characterID] + (additionalCharacterIDs ?? []).filter { $0 != characterID } }
@@ -142,10 +149,11 @@ public struct Story: Codable, Identifiable, Sendable {
         var opening = first
         if let greeting { opening.firstMessage = greeting }
         self.init(character: opening, userName: persona?.name ?? userName)
-        self.additionalCharacterIDs = Array(characters.dropFirst().map(\.id))
-        self.cardCasts = Dictionary(characters.map { ($0.id, $0.cast) }, uniquingKeysWith: { first, _ in first })
+        let roster = Array(characters.prefix(Self.maximumParticipants))
+        self.additionalCharacterIDs = roster.dropFirst().map(\.id)
+        self.cardCasts = Dictionary(roster.map { ($0.id, $0.cast) }, uniquingKeysWith: { first, _ in first })
         self.persona = persona; self.sceneOverride = scenario
-        self.title = characters.count > 1 ? characters.map(\.name).joined(separator: " & ") : first.name
+        self.title = roster.count > 1 ? roster.map(\.name).joined(separator: " & ") : first.name
     }
     public var activeMessages: [Message] {
         let lookup = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -180,6 +188,7 @@ public struct Story: Codable, Identifiable, Sendable {
 
 public struct UserPersona: Codable, Identifiable, Hashable, Sendable {
     public var id = UUID()
+    public var identity: RoleIdentity?
     public var name: String
     public var description: String
     public init(name: String, description: String = "") { self.name = name; self.description = description }
@@ -199,6 +208,7 @@ public struct SceneTemplate: Codable, Identifiable, Hashable, Sendable {
 
 public struct WritingPreferences: Codable, Sendable {
     public var userName = "Du"
+    public var userIdentity: RoleIdentity?
     public var instructions = ""
     public var learnStyle = true
     public var responseLength = 400

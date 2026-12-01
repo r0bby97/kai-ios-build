@@ -4,14 +4,30 @@ import FadenCore
 enum Catalogue {
     static func search(query: String, page: Int, includeAdult: Bool, genre: CharacterGenre = .all, source: CatalogueSource = .chub, gender: CharacterGenderFilter = .all,
                        positions: [CatalogueSource: CataloguePosition]? = nil,
+                       sfwOnly: Bool = false, originalGerman: Bool = false,
                        updated: @escaping @Sendable (CataloguePage) async -> Void = { _ in }) async throws -> CataloguePage {
         let requested = positions ?? Dictionary(uniqueKeysWithValues: source.sources.map { ($0, CataloguePosition(page: page)) })
         return try await CatalogueSearch.run(source: source, positions: requested, fetch: { current, position in
-            try await searchSingle(query: query, position: position, includeAdult: includeAdult, genre: genre, source: current, gender: gender)
+            var result = try await searchSingle(query: query, position: position, includeAdult: includeAdult && !sfwOnly,
+                genre: genre, source: current, gender: gender, sfwOnly: sfwOnly, originalGerman: originalGerman)
+            for index in result.cards.indices {
+                result.cards[index].originalLanguageCode = GermanLanguage.code(result.cards[index].tagline)
+            }
+            result.cards.removeAll { (sfwOnly && !$0.isLabeledSFW) || (originalGerman && $0.originalLanguageCode != "de") }
+            return result
         }, updated: updated)
     }
-    private static func searchSingle(query: String, position: CataloguePosition, includeAdult: Bool, genre: CharacterGenre, source: CatalogueSource, gender: CharacterGenderFilter) async throws -> CataloguePage {
-        if source == .cardex { return try await CardexCatalogueClient(session: CatalogueNetwork.publicDownloadSession).search(query: query, position: position, includeAdult: includeAdult, genre: genre, gender: gender) }
+    private static func searchSingle(query: String, position: CataloguePosition, includeAdult: Bool, genre: CharacterGenre, source: CatalogueSource, gender: CharacterGenderFilter, sfwOnly: Bool, originalGerman: Bool) async throws -> CataloguePage {
+        if source == .plotlight {
+            var page = try await PlotLightCatalogue.search(query: query, position: position, genre: genre)
+            page.cards.removeAll { !gender.matches($0) }
+            return page
+        }
+        if source == .cardex {
+            let topic = (sfwOnly ? ["sfw"] : []) + (originalGerman ? ["deutsch"] : [])
+            return try await CardexCatalogueClient(session: CatalogueNetwork.publicDownloadSession).search(
+                query: query, position: position, includeAdult: includeAdult, genre: genre, gender: gender, extraTags: topic)
+        }
         let page = position.page
         var url = URLComponents(string: "https://api.chub.ai/search")!
         // These genres have text matches in Chub but no matching topic tags.
@@ -22,7 +38,10 @@ enum Catalogue {
             .init(name: "asc", value: "false"), .init(name: "nsfw", value: String(includeAdult)),
             .init(name: "venus", value: "false"), .init(name: "min_tokens", value: "50")]
         var topics = usesTextSearch ? [] : [genre.catalogueTopic].compactMap { $0 }
+        if genre == .modernOmegaverse { topics = ["Omegaverse", "Modern"] }
         if let genderTag = gender.catalogueTag { topics.append(genderTag.capitalized) }
+        if sfwOnly { topics.append("SFW") }
+        if originalGerman { topics.append("German") }
         if !topics.isEmpty { url.queryItems?.append(.init(name: "topics", value: topics.joined(separator: ","))) }
         var request = URLRequest(url: url.url!); request.setValue("Kai/1.5", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await CatalogueNetwork.session.data(for: request)
@@ -41,9 +60,21 @@ enum Catalogue {
             result.description = ""
             return result
         }
-        return CataloguePage(cards: cards.filter { gender.matches($0) }, hasMore: nodes.count == 24)
+        return CataloguePage(cards: cards.filter { gender.matches($0) && (genre != .modernOmegaverse || genre.matches($0)) }, hasMore: nodes.count == 24)
     }
     static func detail(_ card: CharacterCard) async throws -> CharacterCard {
+        var result = try await remoteDetail(card)
+        result.originalLanguageCode = [result.description, result.personality, result.firstMessage, result.tagline]
+            .compactMap(GermanLanguage.code).first ?? card.originalLanguageCode
+        if result.originalLanguageCode == "de" {
+            let otherLanguages = ([result.description, result.personality, result.scenario, result.firstMessage, result.tagline, result.exampleDialogue, result.systemPrompt] + result.alternateGreetings + result.lore.map(\.content))
+                .compactMap(GermanLanguage.code).contains { $0 != "de" }
+            if !otherLanguages { result.languageCode = "de" }
+        }
+        return result
+    }
+    private static func remoteDetail(_ card: CharacterCard) async throws -> CharacterCard {
+        if CatalogueSource.source(for: card.id) == .plotlight { return try await PlotLightCatalogue.detail(card) }
         if CatalogueSource.source(for: card.id) == .cardex { return try await CardexCatalogueClient(session: CatalogueNetwork.publicDownloadSession).detail(card) }
         if CatalogueSource.source(for: card.id) == .janny {
             throw FadenError.invalidData("JannyAI ist aus der Online-Suche entfernt. Diese alte Vorschau enthält keine vollständige Charakterdefinition. Neue Karten findest du bei Cardex und Chub.")

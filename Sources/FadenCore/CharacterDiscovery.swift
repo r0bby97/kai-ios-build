@@ -1,9 +1,9 @@
 import Foundation
 
 public enum CharacterGenre: String, CaseIterable, Sendable {
-    case all, omegaverse, fantasy, everyday, noir, scienceFiction, mystery, adventure, romance, horror, guideverse, bdsm
+    case all, omegaverse, fantasy, everyday, noir, scienceFiction, mystery, adventure, romance, horror, guideverse, bdsm, mafia, modernOmegaverse, anime
     public static var allCases: [CharacterGenre] {
-        [.all] + [omegaverse, fantasy, everyday, noir, scienceFiction, mystery, adventure, romance, horror, guideverse, bdsm]
+        [.all] + [omegaverse, fantasy, everyday, noir, scienceFiction, mystery, adventure, romance, horror, guideverse, bdsm, mafia, modernOmegaverse, anime]
             .sorted { $0.title.compare($1.title, options: [.caseInsensitive], locale: Locale(identifier: "de_DE")) == .orderedAscending }
     }
     public var title: String {
@@ -20,6 +20,9 @@ public enum CharacterGenre: String, CaseIterable, Sendable {
         case .horror: "Horror"
         case .guideverse: "Guideverse"
         case .bdsm: "BDSM"
+        case .mafia: "Mafia"
+        case .modernOmegaverse: "Modern Omegaverse"
+        case .anime: "Anime"
         }
     }
     public var catalogueTopic: String? {
@@ -36,10 +39,26 @@ public enum CharacterGenre: String, CaseIterable, Sendable {
         case .horror: "Horror"
         case .guideverse: "Guideverse"
         case .bdsm: "BDSM"
+        case .mafia: "Mafia"
+        case .modernOmegaverse: "Modern Omegaverse"
+        case .anime: "Anime"
         }
     }
     public func matches(_ card: CharacterCard) -> Bool {
         if self == .all { return true }
+        if self == .modernOmegaverse {
+            let text = ([card.name, card.tagline, card.description, card.scenario] + card.tags).joined(separator: " ")
+            let modern = text.range(of: #"(?i)\b(?:modern\w*|contemporary|gegenwart|present[ -]day)\b"#, options: .regularExpression) != nil
+            return modern && OmegaverseSearch.containsGenre(text)
+        }
+        if self == .mafia {
+            let text = ([card.name, card.tagline, card.scenario] + card.tags).joined(separator: " ")
+            return text.range(of: #"(?i)\b(?:mafia|yakuza|bratva|organized crime|organisierte kriminalität)\b"#, options: .regularExpression) != nil
+        }
+        if self == .anime {
+            let text = ([card.name, card.tagline, card.description] + card.tags).joined(separator: " ")
+            return text.range(of: #"(?i)\b(?:anime|manga|manhwa|haikyuu|frieren|black butler|tokyo revengers|jojo|jujutsu kaisen|demon slayer|one piece|naruto|re:zero)\b"#, options: .regularExpression) != nil
+        }
         if self == .bdsm {
             let text = ([card.name, card.tagline, card.description, card.personality, card.scenario, card.creatorNotes] + card.tags).joined(separator: " ")
             return text.range(of: #"(?i)\bbdsm\b"#, options: .regularExpression) != nil
@@ -69,34 +88,36 @@ public enum OmegaverseSearch {
 
 public enum CatalogueSource: String, CaseIterable, Sendable {
     // The legacy identifier is retained so saved cards keep their provenance.
-    case all, cardex, chub, janny
-    public static var allCases: [CatalogueSource] { [.all, .cardex, .chub] }
+    case all, cardex, chub, plotlight, janny
+    public static var allCases: [CatalogueSource] { [.all, .cardex, .chub, .plotlight] }
     public var title: String {
-        switch self { case .all: "Alle"; case .cardex: "Cardex"; case .chub: "Chub"; case .janny: "JannyAI" }
+        switch self { case .all: "Alle"; case .cardex: "Cardex"; case .chub: "Chub"; case .plotlight: "PlotLight"; case .janny: "JannyAI" }
     }
     public var sources: [CatalogueSource] {
-        switch self { case .all: [.cardex, .chub]; case .janny: []; default: [self] }
+        switch self { case .all: [.cardex, .chub, .plotlight]; case .janny: []; default: [self] }
     }
     public var discoverySelection: CatalogueSource { self == .janny ? .all : self }
     public func sortDescription(query: String) -> String {
         switch self {
         case .all: "Gemischte Quellen · Rangfolge je Quelle"
         case .cardex: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Nach Beliebtheit" : "Nach Suchrelevanz"
-        case .chub: "Nach Beliebtheit"
+        case .chub, .plotlight: "Nach Beliebtheit"
         case .janny: "Nach Suchrelevanz"
         }
     }
     public var discoveryNote: String {
         switch self {
-        case .all: "Karten aus Cardex und Chub. Treffer erscheinen, sobald eine Quelle antwortet. Eine ausgefallene Quelle hält die andere nicht auf. Beliebtheitszahlen verschiedener Quellen sind nicht direkt vergleichbar."
+        case .all: "Karten aus Cardex, Chub und PlotLight. Treffer erscheinen, sobald eine Quelle antwortet. Eine ausgefallene Quelle hält die andere nicht auf. Beliebtheitszahlen verschiedener Quellen sind nicht direkt vergleichbar."
         case .cardex: "Archivierte Originalkarten mit direktem Import von Definition und Kartenbild. Ältere Archivbilder können verkleinert sein. Nicht jede Karte ist vollständig erhalten."
         case .chub: "Genres werden direkt im Katalog gesucht. Weitere Treffer lassen sich nachladen."
+        case .plotlight: "Öffentliche Karten und Fandoms mit direktem Kartenexport."
         case .janny: "Diese Quelle ist aus der Online-Suche entfernt. Bereits gespeicherte Karten behalten ihren Quellverweis."
         }
     }
     public static func source(for id: String) -> CatalogueSource? {
         if id.hasPrefix("cardex/"), CardexCatalogueCodec.validSlug(String(id.dropFirst(7))) { return .cardex }
         if id.hasPrefix("chub/") { return .chub }
+        if id.hasPrefix("plotlight/"), UUID(uuidString: String(id.dropFirst(10))) != nil { return .plotlight }
         if id.hasPrefix("janny/"), UUID(uuidString: String(id.dropFirst(6))) != nil { return .janny }
         return nil
     }
@@ -114,6 +135,13 @@ public enum CharacterGenderFilter: String, CaseIterable, Sendable {
     }
     public func matches(_ card: CharacterCard) -> Bool { self == .all || Self.classification(card) == self }
     public static func classification(_ card: CharacterCard) -> CharacterGenderFilter {
+        if let identity = card.identity {
+            switch identity.gender {
+            case .male: return .male
+            case .female: return .female
+            case .nonbinary, .unspecified: return .other
+            }
+        }
         let tags = Set(card.tags.map { $0.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "de_DE"))
             .replacingOccurrences(of: #"[\s_-]+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines) })
         let male: Set<String> = ["male", "males", "mannlich", "maennlich", "mann", "man", "male character", "male characters", "male bot", "trans male", "trans man", "transgender male", "ftm"]
@@ -134,5 +162,23 @@ public enum CharacterKindFilter: String, CaseIterable, Sendable {
     }
     public func matches(_ card: CharacterCard) -> Bool {
         self == .all || (self == .ensemble ? card.cast.isEnsemble : !card.cast.isEnsemble)
+    }
+}
+
+public extension CharacterCard {
+    func matchesDiscoveryQuery(_ rawQuery: String) -> Bool {
+        let query = OmegaverseSearch.normalized(rawQuery)
+        guard !query.isEmpty else { return true }
+        let text = OmegaverseSearch.normalized(([name, tagline, creator, description, personality, scenario] + tags).joined(separator: " "))
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy {
+            text.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    var isLabeledSFW: Bool {
+        let normalized = Set(tags.map { $0.lowercased().filter(\.isLetter) })
+        let explicit = normalized.contains("sfw") || normalized.contains("safeforwork")
+        let adultTags = ["nsfw", "adult", "smut", "explicit", "bdsm", "erwachsene", "sexual", "porn"]
+        return explicit && !isAdult && normalized.isDisjoint(with: adultTags)
     }
 }

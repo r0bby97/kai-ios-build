@@ -16,6 +16,24 @@ import XCTest
         XCTAssertFalse(app.secureTextFields["Wiederherstellungspasswort"].exists)
     }
 
+    func testQuickChatShowsBackstoryAndRoles() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = offlineArguments()
+        launchInLibrary(app)
+        let quick = app.buttons["quick-chat-faden.original.1"]
+        XCTAssertTrue(quick.waitForExistence(timeout: 15))
+        quick.tap()
+        let options = app.buttons["Gesprächsoptionen"]
+        XCTAssertTrue(options.waitForExistence(timeout: 15))
+        XCTAssertTrue(input(app).exists)
+        XCTAssertTrue(app.buttons["Vorgeschichte"].exists)
+        options.tap()
+        app.buttons["Rollen und Besetzung"].tap()
+        XCTAssertTrue(app.navigationBars["Rollen im Gespräch"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Besetzung · 1 / 20"].exists)
+    }
+
     func testLibrarySettingsAndFirstConversation() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -381,6 +399,7 @@ import XCTest
         XCTAssertTrue(sources.waitForExistence(timeout: 5))
         XCTAssertTrue(sources.buttons["Alle"].isSelected)
         XCTAssertTrue(sources.buttons["Chub"].exists)
+        XCTAssertTrue(sources.buttons["PlotLight"].exists)
         XCTAssertFalse(sources.buttons["JannyAI"].exists)
         sources.buttons["Cardex"].tap()
         selectGenre("omegaverse", in: app)
@@ -399,6 +418,7 @@ import XCTest
         XCTAssertTrue(sources.buttons["Alle"].isSelected)
         XCTAssertTrue(sources.buttons["Cardex"].exists)
         XCTAssertTrue(sources.buttons["Chub"].exists)
+        XCTAssertTrue(sources.buttons["PlotLight"].exists)
         XCTAssertFalse(sources.buttons["JannyAI"].exists)
     }
     func testGenderTabsAndGenreRemainIndependent() {

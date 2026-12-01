@@ -11,6 +11,7 @@ final class CatalogueSearchTests: XCTestCase {
                 switch source {
                 case .cardex: return .init(cards: [self.card("cardex/a"), self.card("cardex/b")], hasMore: false)
                 case .chub: await gate.wait(); return .init(cards: [self.card("chub/a")], hasMore: false)
+                case .plotlight: return .init(cards: [self.card("plotlight/a")], hasMore: false)
                 case .janny: throw SearchError.offline
                 case .all: XCTFail("All is a selection, never a remote database"); return .init(cards: [], hasMore: false)
                 }
@@ -23,7 +24,7 @@ final class CatalogueSearchTests: XCTestCase {
         await fulfillment(of: [fast], timeout: 2)
         await gate.open()
         let result = try await task.value
-        XCTAssertEqual(result.cards.map(\.id), ["cardex/a", "chub/a", "cardex/b"])
+        XCTAssertEqual(result.cards.map(\.id), ["cardex/a", "chub/a", "plotlight/a", "cardex/b"])
         XCTAssertTrue(result.notices.isEmpty)
         XCTAssertTrue(result.continuations.isEmpty)
         XCTAssertNil(result.totalCount)
@@ -42,6 +43,7 @@ final class CatalogueSearchTests: XCTestCase {
         XCTAssertEqual(values[.cardex], .init(page: 2, cursor: "cursor-2"))
         XCTAssertEqual(values[.chub], .init(page: 1))
         XCTAssertNil(values[.janny])
+        XCTAssertNil(values[.plotlight])
         XCTAssertFalse(second.hasMore)
         XCTAssertTrue(second.notices.isEmpty)
     }
@@ -49,8 +51,8 @@ final class CatalogueSearchTests: XCTestCase {
         let result = try await CatalogueSearch.run(source: .all, fetch: { source, _ in
             .init(cards: [self.card("same"), self.card(source.rawValue)], hasMore: false, totalCount: 5)
         })
-        XCTAssertEqual(result.cards.map(\.id), ["same", "cardex", "chub"])
-        XCTAssertEqual(result.totalCount, 10)
+        XCTAssertEqual(result.cards.map(\.id), ["same", "cardex", "chub", "plotlight"])
+        XCTAssertEqual(result.totalCount, 15)
     }
     func testAllFailuresRemainAnErrorWithNamesOfFailedSources() async {
         do {
@@ -59,6 +61,7 @@ final class CatalogueSearchTests: XCTestCase {
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("Cardex"))
             XCTAssertTrue(error.localizedDescription.contains("Chub"))
+            XCTAssertTrue(error.localizedDescription.contains("PlotLight"))
             XCTAssertFalse(error.localizedDescription.contains("JannyAI"))
         }
     }
@@ -83,7 +86,7 @@ final class CatalogueSearchTests: XCTestCase {
             XCTFail("Legacy cursors must not reactivate JannyAI"); return .init(cards: [], hasMore: false)
         })
         XCTAssertTrue(mixed.cards.isEmpty)
-        XCTAssertEqual(CatalogueSource.allCases, [.all, .cardex, .chub])
+        XCTAssertEqual(CatalogueSource.allCases, [.all, .cardex, .chub, .plotlight])
         XCTAssertEqual(CatalogueSource.janny.discoverySelection, .all)
         XCTAssertEqual(CatalogueSource.source(for: "janny/00000000-0000-4000-8000-000000000001"), .janny, "Preserve provenance for saved imports")
     }

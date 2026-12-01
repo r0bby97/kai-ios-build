@@ -15,11 +15,11 @@ public struct CardTranslationBatch: Sendable {
     }
     private let entries: [Entry]
     private let structures: [String: CardStructuredText]
-    public init(fields: [String: String]) {
+    public init(fields: [String: String], protectedNames: [String] = [], fieldNames: [String: [String]] = [:]) {
         var requests: [Request] = [], entries: [Entry] = []
         var structures: [String: CardStructuredText] = [:]
         func add(_ text: String, field: String, path: String?) {
-            let parts = TemplateText.parts(CardMarkup.plain(text)).flatMap { part in
+            let parts = TemplateText.parts(CardMarkup.plain(text), protectedNames: protectedNames + (fieldNames[field] ?? [])).flatMap { part in
                 part.isPlaceholder ? [part] : Self.segments(part.text).map { TemplatePart(text: $0, isPlaceholder: false) }
             }
             let prefix = String(entries.count)
@@ -36,7 +36,7 @@ public struct CardTranslationBatch: Sendable {
         }
         self.requests = requests; self.entries = entries; self.structures = structures
     }
-    public func restore(_ translations: [String: String]) throws -> [String: String] {
+    public func restore(_ translations: [String: String], allowUntranslated: Bool = false) throws -> [String: String] {
         var result: [String: String] = [:]
         var structuredValues: [String: [String: String]] = [:]
         for entry in entries {
@@ -44,6 +44,7 @@ public struct CardTranslationBatch: Sendable {
             for (i, part) in entry.parts.enumerated() {
                 if part.isPlaceholder || !part.text.contains(where: \.isLetter) { text += part.text; continue }
                 guard let translated = translations["\(entry.prefix):\(i)"], !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    if allowUntranslated { text += part.text; continue }
                     throw FadenError.invalidData("Die Übersetzung wurde nicht vollständig geliefert.")
                 }
                 let leading = String(part.text.prefix(while: \.isWhitespace))

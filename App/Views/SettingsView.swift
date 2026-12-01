@@ -31,6 +31,7 @@ struct SettingsView: View {
                         }
                     }.padding(.vertical, 12)
                     TextField("Dein Name im Chat", text: $store.archive.preferences.userName)
+                    RoleIdentityFields(identity: $store.archive.preferences.userIdentity)
                 }
                 Section {
                     Picker("Menüdesign", selection: $store.archive.menuTheme) {

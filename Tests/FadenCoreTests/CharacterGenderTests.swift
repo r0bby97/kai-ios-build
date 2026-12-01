@@ -41,7 +41,7 @@ final class CharacterGenderTests: XCTestCase {
         XCTAssertNil(values["page"])
     }
     func testGenreTabsAreAlphabeticalInGermanWithAllFirst() {
-        XCTAssertEqual(CharacterGenre.allCases.map(\.title), ["Alle", "Abenteuer", "Alltag", "BDSM", "Fantasy", "Guideverse", "Horror", "Mystery", "Noir", "Omegaverse", "Romantik", "Science-Fiction"])
-        XCTAssertEqual(Set(CharacterGenre.allCases).count, 12)
+        XCTAssertEqual(CharacterGenre.allCases.map(\.title), ["Alle", "Abenteuer", "Alltag", "Anime", "BDSM", "Fantasy", "Guideverse", "Horror", "Mafia", "Modern Omegaverse", "Mystery", "Noir", "Omegaverse", "Romantik", "Science-Fiction"])
+        XCTAssertEqual(Set(CharacterGenre.allCases).count, 15)
     }
 }

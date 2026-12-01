@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UIKit
 import Observation
 import FadenCore
 
@@ -257,7 +259,13 @@ struct StoryRoute: Identifiable { var id: UUID }
                 do {
                     try await self.waitForCatalogueWork()
                     var localized = try await self.translator.germanize(card)
-                    if let current = self.character(card.id), current.description == card.description, current.personality == card.personality {
+                    if let current = self.character(card.id), current.description == card.description,
+                       current.personality == card.personality, current.tagline == card.tagline,
+                       current.name == card.name, current.protectedNames == card.protectedNames,
+                       current.scenario == card.scenario, current.firstMessage == card.firstMessage {
+                        localized.identity = current.identity
+                        localized.localPortraitName = current.localPortraitName
+                        localized.castOverride = current.castOverride
                         localized.cachedAvatarURL = current.cachedAvatarURL
                         self.addCard(localized); translated += 1
                     }
@@ -271,6 +279,27 @@ struct StoryRoute: Identifiable { var id: UUID }
     func mutate(_ id: UUID, _ edit: (inout Story) throws -> Void) rethrows {
         guard let index = archive.stories.firstIndex(where: { $0.id == id }) else { return }
         try edit(&archive.stories[index]); save()
+    }
+    func savePortrait(_ data: Data) throws -> String {
+        guard data.count <= 30 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1_280,
+                kCGImageSourceCreateThumbnailWithTransform: true
+              ] as CFDictionary),
+              let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.88) else {
+            throw FadenError.invalidData("Das Foto konnte nicht geöffnet werden oder ist zu groß.")
+        }
+        let folder = directory.appendingPathComponent("UserPortraits", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let filename = UUID().uuidString + ".jpg"
+        try jpeg.write(to: folder.appendingPathComponent(filename), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return filename
+    }
+    func portraitURL(_ filename: String) -> URL? {
+        guard filename.hasSuffix(".jpg"), UUID(uuidString: String(filename.dropLast(4))) != nil else { return nil }
+        return directory.appendingPathComponent("UserPortraits").appendingPathComponent(filename)
     }
     func addCard(_ card: CharacterCard) {
         if let index = archive.characters.firstIndex(where: { $0.id == card.id }) { archive.characters[index] = card }
@@ -305,11 +334,11 @@ struct StoryRoute: Identifiable { var id: UUID }
             }
         }
     }
-    func start(_ character: CharacterCard) {
-        start(characters: [character], persona: nil, scene: nil, greeting: nil)
+    func start(_ character: CharacterCard, openImmediately: Bool = false) {
+        start(characters: [character], persona: nil, scene: nil, greeting: nil, openImmediately: openImmediately)
     }
-    func start(characters: [CharacterCard], persona: UserPersona?, scene: String?, greeting: String?) {
-        guard !characters.isEmpty, !startingConversation else { return }
+    func start(characters: [CharacterCard], persona: UserPersona?, scene: String?, greeting: String?, openImmediately: Bool = false) {
+        guard !characters.isEmpty, characters.count <= Story.maximumParticipants, !startingConversation else { return }
         startingConversation = true
         Task {
             defer { startingConversation = false }
@@ -324,11 +353,27 @@ struct StoryRoute: Identifiable { var id: UUID }
                 }
                 let selectedOpening = greeting ?? prepared.first?.firstMessage ?? ""
                 let sourceHint = prepared.first.map { GermanLanguage.code($0.firstMessage) ?? GermanLanguage.code($0.description) ?? "en" } ?? "en"
-                let opening = try await translator.germanizeGreeting(selectedOpening, fallback: sourceHint)
+                let names = prepared.flatMap { [$0.name] + $0.cast.names + ($0.protectedNames ?? []) } + [persona?.name ?? archive.preferences.userName]
+                let opening: String
+                if openImmediately { opening = CardMarkup.plain(selectedOpening) }
+                else { opening = try await translator.germanizeGreeting(selectedOpening, fallback: sourceHint, protectedNames: names) }
                 for card in prepared { addCard(card) }
                 let story = Story(characters: prepared, persona: persona, scenario: scene, greeting: opening, userName: archive.preferences.userName)
                 archive.stories.insert(story, at: 0); save(); presentedStory = StoryRoute(id: story.id)
                 retryCatalogueTranslations()
+                if openImmediately, let initialID = story.initialMessageID, let initial = story.messages.first?.content,
+                   let character = prepared.first, character.languageCode != "de" {
+                    let userName = persona?.name ?? archive.preferences.userName
+                    Task {
+                        guard let translated = try? await translator.germanizeGreeting(selectedOpening, fallback: sourceHint, protectedNames: names) else { return }
+                        let rendered = translated.replacingOccurrences(of: "{{char}}", with: character.name)
+                            .replacingOccurrences(of: "{{user}}", with: userName)
+                        guard let current = self.story(story.id), current.messages.count == 1, current.messages.first?.content == initial else { return }
+                        mutate(story.id) { state in
+                            if let index = state.messages.firstIndex(where: { $0.id == initialID }) { state.messages[index].content = rendered }
+                        }
+                    }
+                }
             } catch { self.error = "Das Gespräch wurde noch nicht gestartet: " + error.localizedDescription }
         }
     }
@@ -396,7 +441,10 @@ struct StoryRoute: Identifiable { var id: UUID }
         for index in portable.characters.indices where portable.characters[index].avatarURL?.hasPrefix("file:") == true {
             portable.characters[index].avatarURL = nil
         }
-        for index in portable.characters.indices { portable.characters[index].cachedAvatarURL = nil }
+        for index in portable.characters.indices {
+            portable.characters[index].cachedAvatarURL = nil
+            portable.characters[index].localPortraitName = nil
+        }
         return portable
     }
     func queueCloudBackup(immediately: Bool = false) {
@@ -519,7 +567,10 @@ struct StoryRoute: Identifiable { var id: UUID }
         var model: String
     }
     private func generateResponse(_ storyID: UUID, speakerID: String) async throws -> CompletedReply {
-        guard let snapshot = story(storyID), let character = character(speakerID) else { throw FadenError.invalidData("Die Figur wurde nicht gefunden.") }
+        guard var snapshot = story(storyID), let character = character(speakerID) else { throw FadenError.invalidData("Die Figur wurde nicht gefunden.") }
+        if let persona = snapshot.persona, let current = archive.personas.first(where: { $0.id == persona.id }) {
+            snapshot.persona?.identity = current.identity
+        }
         generationStatus = "\(character.name) · Verbindung wird gewählt"
         let assistantID = UUID()
         mutate(storyID) { story in

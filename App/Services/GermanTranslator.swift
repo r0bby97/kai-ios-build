@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import NaturalLanguage
 import Observation
 import Translation
@@ -20,8 +21,23 @@ enum GermanLanguage {
         if text.unicodeScalars.contains(where: { (0xac00...0xd7af).contains($0.value) || (0x1100...0x11ff).contains($0.value) }) { return "ko" }
         return code(text) ?? fallback
     }
+    static func properNames(_ text: String) -> [String] {
+        let sample = String(text.prefix(8_000))
+        guard !sample.isEmpty else { return [] }
+        let tagger = NLTagger(tagSchemes: [.nameType])
+        tagger.string = sample
+        var names: [String] = []
+        tagger.enumerateTags(in: sample.startIndex..<sample.endIndex, unit: .word, scheme: .nameType,
+                            options: [.omitPunctuation, .omitWhitespace, .joinNames]) { tag, range in
+            if tag == .personalName || tag == .placeName || tag == .organizationName {
+                names.append(String(sample[range]))
+            }
+            return names.count < 30
+        }
+        return names
+    }
     static func tags(_ tags: [String]) -> [String] {
-        let map = ["bdsm":"BDSM", "guideverse":"Guideverse", "guide-verse":"Guideverse", "esperverse":"Esperverse", "esper":"Esper", "guide":"Guide", "omegaverse":"Omegaverse", "omega-verse":"Omegaverse", "a/b/o":"Omegaverse", "abo":"Omegaverse", "female":"Weiblich", "male":"Männlich", "romance":"Romantik", "fantasy":"Fantasy", "adventure":"Abenteuer", "sci-fi":"Science-Fiction", "science fiction":"Science-Fiction", "mystery":"Mystery", "horror":"Horror", "slice of life":"Alltag", "german":"Deutsch", "deutsch":"Deutsch", "nsfw":"Erwachsene", "sfw":"Allgemein", "oc":"Originalfigur", "vampire":"Vampir", "detective":"Detektiv", "original":"Original", "dominant":"Dominant", "multiple characters":"Gruppenkarte", "multiple_characters":"Gruppenkarte", "multi-character":"Gruppenkarte", "groupchat":"Gruppenkarte", "group chat":"Gruppenkarte"]
+        let map = ["bdsm":"BDSM", "guideverse":"Guideverse", "guide-verse":"Guideverse", "esperverse":"Esperverse", "esper":"Esper", "guide":"Guide", "omegaverse":"Omegaverse", "omega-verse":"Omegaverse", "a/b/o":"Omegaverse", "abo":"Omegaverse", "female":"Weiblich", "male":"Männlich", "romance":"Romantik", "fantasy":"Fantasy", "adventure":"Abenteuer", "sci-fi":"Science-Fiction", "science fiction":"Science-Fiction", "mystery":"Mystery", "horror":"Horror", "slice of life":"Alltag", "german":"Deutsch", "deutsch":"Deutsch", "nsfw":"Erwachsene", "sfw":"SFW", "oc":"Originalfigur", "vampire":"Vampir", "detective":"Detektiv", "original":"Original", "dominant":"Dominant", "multiple characters":"Gruppenkarte", "multiple_characters":"Gruppenkarte", "multi-character":"Gruppenkarte", "groupchat":"Gruppenkarte", "group chat":"Gruppenkarte"]
         var seen = Set<String>()
         return tags.compactMap { tag in
             let value = map[tag.lowercased()] ?? tag
@@ -71,6 +87,76 @@ struct TranslationSetupRequired: LocalizedError {
     private var processing: UUID?
     private var timer: Task<Void, Never>?
 
+    private static let previewCacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("KaiPreviewTranslations-v1.json")
+    private var previewCache: [String: String] = {
+        guard let data = try? Data(contentsOf: GermanTranslator.previewCacheURL), data.count < 2 * 1024 * 1024 else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }()
+    private var previewQueue: [String: CharacterCard] = [:]
+    private var previewAttempted = Set<String>()
+    private var previewWorker: Task<Void, Never>?
+    private(set) var previewRevision = 0
+
+    private func previewSource(_ card: CharacterCard) -> String {
+        let text = card.displayTagline.isEmpty ? (card.description.isEmpty ? card.scenario : card.description) : card.displayTagline
+        return String(CardMarkup.plain(String(text.prefix(800))).prefix(320))
+    }
+    private func previewKey(_ card: CharacterCard) -> String {
+        let content = [card.id, card.name, previewSource(card)] + (card.protectedNames ?? [])
+        let digest = SHA256.hash(data: Data(content.joined(separator: "\u{1f}").utf8))
+        return Data(digest).base64EncodedString()
+    }
+    func previewText(for card: CharacterCard) -> String {
+        previewCache[previewKey(card)] ?? previewSource(card)
+    }
+    func preparePreview(_ card: CharacterCard) {
+        #if DEBUG || KAI_TESTING
+        if ProcessInfo.processInfo.arguments.contains("-KaiUIHoldTranslations") { return }
+        #endif
+        guard card.languageCode != "de", !previewSource(card).isEmpty else { return }
+        let key = previewKey(card)
+        guard previewCache[key] == nil, !previewAttempted.contains(key), previewQueue.count < 150 else { return }
+        previewQueue[key] = card
+        guard previewWorker == nil else { return }
+        previewWorker = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            await self?.translatePreviewQueue()
+        }
+    }
+
+    private func translatePreviewQueue() async {
+        defer { previewWorker = nil }
+        while !previewQueue.isEmpty {
+            let cards = Array(previewQueue.prefix(12))
+            var fields: [String: String] = [:]
+            var protected: [String: [String]] = [:]
+            for (key, card) in cards {
+                previewQueue[key] = nil
+                previewAttempted.insert(key)
+                let source = previewSource(card)
+                if GermanLanguage.code(source) == "de" {
+                    previewCache[key] = source
+                } else {
+                    fields[key] = source
+                    protected[key] = [card.name] + (card.protectedNames ?? []) + GermanLanguage.properNames(source)
+                }
+            }
+            if let output = try? await translate(fields, fallback: "en", scope: "catalogue-previews", allowDownload: false,
+                                                 fieldNames: protected, partial: true) {
+                for (id, value) in output where value != fields[id] {
+                    if !(missingLanguages.isEmpty) && GermanLanguage.code(value) != "de" { continue }
+                    previewCache[id] = value
+                }
+            }
+            while previewCache.count > 600 {
+                guard let first = previewCache.keys.first else { break }
+                previewCache.removeValue(forKey: first)
+            }
+            if previewAttempted.count > 2_000 { previewAttempted.removeAll(keepingCapacity: true) }
+            if let encoded = try? JSONEncoder().encode(previewCache) { try? encoded.write(to: Self.previewCacheURL, options: .atomic) }
+        }
+    }
     func germanize(_ original: CharacterCard, scope: String = "main", allowDownload: Bool = false) async throws -> CharacterCard {
         if original.languageCode == "de" { return original }
         #if DEBUG || KAI_TESTING
@@ -89,7 +175,10 @@ struct TranslationSetupRequired: LocalizedError {
         for (i, value) in card.lore.enumerated() { fields["lore.\(i)"] = value.content }
         // Proper names do not require a separate language pack.
         let fallback = [card.firstMessage, card.description, card.personality, card.scenario].compactMap(GermanLanguage.code).first ?? "en"
-        fields = try await translate(fields, fallback: fallback, scope: scope, allowDownload: allowDownload)
+        let knownNames = [card.name] + card.cast.names + (card.protectedNames ?? [])
+        let entities = fields.mapValues(GermanLanguage.properNames)
+        fields = try await translate(fields, fallback: fallback, scope: scope, allowDownload: allowDownload,
+                                     protectedNames: knownNames, fieldNames: entities)
         card.tagline = fields["tagline"] ?? card.tagline; card.description = fields["description"] ?? card.description
         card.personality = fields["personality"] ?? card.personality; card.scenario = fields["scenario"] ?? card.scenario
         card.firstMessage = fields["firstMessage"] ?? card.firstMessage; card.exampleDialogue = fields["exampleDialogue"] ?? card.exampleDialogue
@@ -99,14 +188,15 @@ struct TranslationSetupRequired: LocalizedError {
         card.tags = GermanLanguage.tags(card.tags); card.languageCode = "de"
         return card
     }
-    func germanizeGreeting(_ text: String, fallback: String = "en") async throws -> String {
+    func germanizeGreeting(_ text: String, fallback: String = "en", protectedNames: [String] = []) async throws -> String {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text }
         preparingGreeting = true
         defer { preparingGreeting = false }
-        return try await translate(["greeting": text], fallback: GermanLanguage.code(text) ?? fallback, scope: "chat-start", allowDownload: false)["greeting"] ?? text
+        return try await translate(["greeting": text], fallback: GermanLanguage.code(text) ?? fallback, scope: "chat-start", allowDownload: false, protectedNames: protectedNames + GermanLanguage.properNames(text))["greeting"] ?? text
     }
-    private func translate(_ fields: [String: String], fallback: String, scope: String, allowDownload: Bool) async throws -> [String: String] {
-        let plan = CardTranslationBatch(fields: fields)
+    private func translate(_ fields: [String: String], fallback: String, scope: String, allowDownload: Bool,
+                           protectedNames: [String] = [], fieldNames: [String: [String]] = [:], partial: Bool = false) async throws -> [String: String] {
+        let plan = CardTranslationBatch(fields: fields, protectedNames: protectedNames, fieldNames: fieldNames)
         guard !plan.requests.isEmpty else { return try plan.restore([:]) }
         progress[scope] = .init(completed: 0, total: plan.requests.count)
         defer { progress[scope] = nil }
@@ -121,16 +211,22 @@ struct TranslationSetupRequired: LocalizedError {
         for language in groups.keys.sorted() {
             try Task.checkCancellation()
             progress[scope]?.language = language
-            let result = try await request(groups[language]!, language: language, scope: scope, allowDownload: allowDownload)
-            translated.merge(result) { _, new in new }
+            if partial && missingLanguages.contains(language) { continue }
+            do {
+                let result = try await request(groups[language]!, language: language, scope: scope, allowDownload: allowDownload)
+                translated.merge(result) { _, new in new }
+            } catch is CancellationError { throw CancellationError() }
+            catch { if !partial { throw error } }
         }
-        return try plan.restore(translated)
+        return try plan.restore(translated, allowUntranslated: partial)
     }
     func clearFailures() { failedLanguages.removeAll() }
     func prepare(language: String, scope: String) async throws {
         failedLanguages.remove(language)
         _ = try await request([:], language: language, scope: scope, allowDownload: true)
         missingLanguages.remove(language)
+        previewAttempted.removeAll()
+        previewRevision += 1
     }
     private func request(_ fields: [String: String], language: String, scope: String, allowDownload: Bool = false) async throws -> [String: String] {
         #if targetEnvironment(simulator)
@@ -220,9 +316,10 @@ struct TranslationSetupRequired: LocalizedError {
     private func translatedFields(_ fields: [String: String], session: TranslationSession, language: String, scope: String) async throws -> [String: String] {
         let requests = fields.sorted(by: { $0.key < $1.key }).map { TranslationSession.Request(sourceText: $0.value, clientIdentifier: $0.key) }
         var translated: [String: String] = [:]
-        for offset in stride(from: 0, to: requests.count, by: 4) {
+        let batchSize = scope == "catalogue-previews" ? 16 : 4
+        for offset in stride(from: 0, to: requests.count, by: batchSize) {
             try Task.checkCancellation()
-            let responses = try await runBatch(Array(requests[offset..<min(offset + 4, requests.count)]), session: session, scope: scope)
+            let responses = try await runBatch(Array(requests[offset..<min(offset + batchSize, requests.count)]), session: session, scope: scope)
             for response in responses {
                 guard let key = response.clientIdentifier, let original = fields[key], !response.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw FadenError.invalidData("Apple hat einen Textabschnitt nicht vollständig übersetzt. Die Karte bleibt im Original erhalten.")

@@ -37,6 +37,7 @@ struct RootView: View {
         .task { store.queueCloudBackup(); await store.preloadCatalogue() }
         .background { TranslationHost(translator: store.translator, scope: "main") }
         .background { TranslationHost(translator: store.translator, scope: "chat-start") }
+        .background { TranslationHost(translator: store.translator, scope: "catalogue-previews") }
         .fullScreenCover(item: $store.presentedStory) { route in
             NavigationStack { ChatView(storyID: route.id) }.environment(store).preferredColorScheme(.dark)
         }
@@ -79,10 +80,14 @@ struct CharacterChatBackground: View {
 }
 
 struct CharacterImage: View {
+    @Environment(AppStore.self) private var store
     let card: CharacterCard
     var body: some View {
         Group {
-            if let text = card.cachedAvatarURL, let url = URL(string: text), url.isFileURL,
+            if let filename = card.localPortraitName, let url = store.portraitURL(filename),
+               let image = CharacterArtworkCache.image(at: url) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let text = card.cachedAvatarURL, let url = URL(string: text), url.isFileURL,
                let image = CharacterArtworkCache.image(at: url) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let artwork = card.artwork {

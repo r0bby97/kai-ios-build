@@ -46,10 +46,10 @@ struct ChatSetupView: View {
                 }
                 Menu("Figur hinzufügen", systemImage: "person.badge.plus") {
                     ForEach(available.filter { !selected.contains($0.id) }) { card in
-                        Button(card.name) { if selected.count < 4 { selected.append(card.id) } }
+                        Button(card.name) { if selected.count < Story.maximumParticipants { selected.append(card.id) } }
                     }
-                }.disabled(selected.count >= 4)
-            } header: { Text("\(selected.count) von 4 Karten ausgewählt") }
+                }.disabled(selected.count >= Story.maximumParticipants)
+            } header: { Text("\(selected.count) von \(Story.maximumParticipants) Karten ausgewählt") }
             footer: { Text(containsEnsemble ? "Diese Karte enthält bereits mehrere Figuren. Sie werden gemeinsam aus ihrer Kartendefinition gespielt; du musst keine weiteren Karten hinzufügen." : "Du kannst auch mehrere einzelne Karten zu einem privaten Gruppenchat kombinieren und gezielt eine Karte antworten lassen.") }
             Section("Deine Rolle") {
                 Picker("Persona", selection: $personaID) {
@@ -114,20 +114,21 @@ struct PersonaEditor: View {
     var onSave: ((UserPersona) -> Void)?
     @State private var name = ""
     @State private var details = ""
+    @State private var identity: RoleIdentity?
     var body: some View {
         NavigationStack {
             Form {
-                Section("Deine Figur") { TextField("Name der Persona", text: $name) }
+                Section("Deine Figur") { TextField("Name der Persona", text: $name); RoleIdentityFields(identity: $identity) }
                 Section("Hintergrund, Auftreten und Beziehung") {
                     TextEditor(text: $details).frame(minHeight: 220).accessibilityLabel("Persona-Beschreibung")
                     Text("Beschreibe, als wer du mit den Charakteren sprichst. Die Persona ist deine bewusste Rollenbeschreibung; dein gelernter Schreibstil bleibt separat einstellbar.").font(.caption).foregroundStyle(.secondary)
                 }
             }.navigationTitle("Persona").navigationBarTitleDisplayMode(.inline)
-                .onAppear { name = original.name; details = original.description }
+                .onAppear { name = original.name; details = original.description; identity = original.identity }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) { Button("Speichern") {
-                        var value = original; value.name = name; value.description = details
+                        var value = original; value.name = name; value.description = details; value.identity = identity
                         if let i = store.archive.personas.firstIndex(where: { $0.id == value.id }) { store.archive.personas[i] = value }
                         else { store.archive.personas.append(value) }
                         store.save(); onSave?(value); dismiss()

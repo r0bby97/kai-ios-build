@@ -33,7 +33,7 @@ enum CatalogueNetwork {
         var card = original.hasDefinition ? original : try await Catalogue.detail(original)
         card.avatarURL = card.avatarURL ?? original.avatarURL
         card.cachedAvatarURL = original.cachedAvatarURL ?? card.cachedAvatarURL
-        if !original.hasDefinition { card.languageCode = "pending" }
+        if !original.hasDefinition && card.languageCode != "de" { card.languageCode = "pending" }
         if let cached = card.cachedAvatarURL, let file = URL(string: cached), file.isFileURL,
            FileManager.default.fileExists(atPath: file.path) { return card }
         guard let text = card.avatarURL, let url = URL(string: text), url.scheme == "https" else { return card }
