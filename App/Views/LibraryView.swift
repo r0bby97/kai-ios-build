@@ -161,7 +161,7 @@ struct LibraryView: View {
                         Button("Weitere Charaktere laden") { Task { await load(reset: false) } }
                             .buttonStyle(.bordered).frame(maxWidth: .infinity)
                             .onScrollVisibilityChange(threshold: 0.1) { visible in
-                                guard visible, !filtered.isEmpty else { return }
+                                guard visible, !filtered.isEmpty, catalogueError == nil, catalogueNotices.isEmpty else { return }
                                 Task { await load(reset: false) }
                             }
                     }
@@ -520,7 +520,8 @@ struct CharacterDetail: View {
         }
     }
     private func fetch(allowDownload: Bool = false) async {
-        if let cached = store.character(card.id), cached.hasDefinition { card = cached }
+        let storedAtStart = store.character(card.id)
+        if let storedAtStart, storedAtStart.hasDefinition { card = storedAtStart }
         guard CatalogueSource.source(for: card.id) != nil || card.languageCode == "pending" else { return }
         failure = nil
         if !card.hasDefinition {
@@ -536,8 +537,14 @@ struct CharacterDetail: View {
         card.languageCode = "pending"; translating = true; translationNotice = nil
         defer { translating = false }
         do {
-            card = try await store.translator.germanize(card, scope: translationScope, allowDownload: allowDownload)
-            if store.character(card.id) != nil { store.addCard(card) }
+            let original = card
+            let localized = try await store.translator.germanize(original, scope: translationScope, allowDownload: allowDownload)
+            guard card == original else { return }
+            if let current = store.character(card.id) {
+                guard current == storedAtStart else { card = current; return }
+                store.addCard(localized)
+            }
+            card = localized
         } catch is CancellationError { }
         catch { needsTranslationSetup = error is TranslationSetupRequired; translationNotice = error.localizedDescription }
     }

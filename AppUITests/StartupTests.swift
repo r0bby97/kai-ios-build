@@ -27,11 +27,35 @@ import XCTest
         let options = app.buttons["Gesprächsoptionen"]
         XCTAssertTrue(options.waitForExistence(timeout: 15))
         XCTAssertTrue(input(app).exists)
-        XCTAssertTrue(app.buttons["Vorgeschichte"].exists)
+        let backstory = app.descendants(matching: .any).matching(identifier: "chat-backstory").firstMatch
+        XCTAssertTrue(backstory.waitForExistence(timeout: 10))
         options.tap()
         app.buttons["Rollen und Besetzung"].tap()
         XCTAssertTrue(app.navigationBars["Rollen im Gespräch"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Besetzung · 1 / 20"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "1 / 20")).firstMatch.exists)
+    }
+
+    func testOwnCardCanBeFoundFromOnlineDiscovery() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = offlineArguments()
+        launchInLibrary(app)
+        app.buttons["Charakter hinzufügen"].tap()
+        app.buttons["Charakter erstellen"].tap()
+        let name = app.textFields["Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap(); name.typeText("Suchfigur Lorenz")
+        let personality = app.textViews["Persönlichkeit und Hintergrund"]
+        personality.tap(); personality.typeText("Lorenz restauriert alte Uhren.")
+        let save = app.navigationBars.buttons["Speichern"]
+        XCTAssertTrue(save.isEnabled); save.tap()
+        let online = app.buttons["Online entdecken"]
+        XCTAssertTrue(online.waitForExistence(timeout: 10)); online.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap(); search.typeText("Suchfigur Lorenz")
+        let match = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Suchfigur Lorenz,")).firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 15))
     }
 
     func testLibrarySettingsAndFirstConversation() throws {

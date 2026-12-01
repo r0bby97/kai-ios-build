@@ -88,6 +88,7 @@ struct ChatView: View {
                                             }
                                         }
                                     }.tint(.white).padding(14).background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 16))
+                                        .accessibilityIdentifier("chat-backstory")
                                 }
                             }
                             ForEach(story.activeMessages) { message in
