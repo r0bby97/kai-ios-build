@@ -11,7 +11,7 @@ on:
         description: Öffentlicher macOS-Runner
         type: choice
         default: macos-26
-        options: [macos-26, macos-15]
+        options: [macos-26, xcode-27]
 permissions:
   contents: write
 concurrency:
